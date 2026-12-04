@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Eye,
   EyeOff,
   FileText,
@@ -10,8 +11,12 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
+import { collection, doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { SEED_INSTITUTIONS } from '../data/seedInstitutions';
 import { useAuth } from '../context/AuthContext';
 import { useInstitution } from '../context/InstitutionContext';
+import type { InstitutionConfig } from '../types';
 import {
   REGISTRAR_EMAILS,
   YEAR_LEVELS,
@@ -52,10 +57,21 @@ function formatAuthError(err: unknown): string {
   return 'Unable to complete authentication. Try again.';
 }
 
+function slugifySchool(text: string): string {
+  return text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 60);
+}
+
 export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScreenProps) {
   const { signIn, signUpStudent, signUpRegistrar } = useAuth();
   const { institution } = useInstitution();
   const [mode, setMode] = useState<AuthMode>('signin');
+  const [institutionInput, setInstitutionInput] = useState(institution.name);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -70,6 +86,38 @@ export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScree
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [institutionsList, setInstitutionsList] = useState<InstitutionConfig[]>(() =>
+    Object.values(SEED_INSTITUTIONS)
+  );
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, 'institutions'),
+      (snap) => {
+        const map = new Map<string, InstitutionConfig>();
+        Object.values(SEED_INSTITUTIONS).forEach((inst) => map.set(inst.slug, inst));
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          map.set(d.id, {
+            id: d.id,
+            name: String(data.name ?? d.id),
+            slug: String(data.slug ?? d.id),
+            emailDomain: String(data.emailDomain ?? 'uspf.edu.ph'),
+            logoUrl: data.logoUrl ? String(data.logoUrl) : undefined,
+            primaryColor: String(data.primaryColor ?? '#1E3A5F'),
+            documentTypes: Array.isArray(data.documentTypes)
+              ? data.documentTypes.map((t) => String(t))
+              : [],
+          });
+        });
+        setInstitutionsList(Array.from(map.values()));
+      },
+      () => {
+        // Keep seeded defaults
+      }
+    );
+    return () => unsub();
+  }, []);
 
   const isRegistrarPortal = portal === 'registrar';
   const emailTrimmed = email.trim().toLowerCase();
@@ -84,9 +132,65 @@ export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScree
     confirmPassword.length > 0 &&
     password !== confirmPassword;
 
+  useEffect(() => {
+    setInstitutionInput(institution.name);
+  }, [institution.name]);
+
+  const matchedInstitution = institutionsList.find(
+    (inst) =>
+      inst.name.toLowerCase() === institutionInput.trim().toLowerCase() ||
+      inst.slug.toLowerCase() === institutionInput.trim().toLowerCase()
+  );
+  const resolvedSlug =
+    matchedInstitution?.slug || slugifySchool(institutionInput) || institution.slug;
+
+  async function ensureInstitutionLinked(): Promise<string> {
+    const cleanName = institutionInput.trim() || institution.name;
+    const targetSlug = matchedInstitution?.slug || slugifySchool(cleanName) || institution.slug;
+
+    if (!matchedInstitution && targetSlug.length >= 2) {
+      try {
+        const instRef = doc(db, 'institutions', targetSlug);
+        const snap = await getDoc(instRef);
+        if (!snap.exists()) {
+          await setDoc(instRef, {
+            name: cleanName,
+            slug: targetSlug,
+            emailDomain: `${targetSlug.replace(/-/g, '')}.edu.ph`,
+            primaryColor: '#1E3A5F',
+            documentTypes: [
+              'TOR',
+              'COR',
+              'Diploma',
+              'Good Moral',
+              'Honorable Dismissal',
+              'Certificate of Enrollment',
+              'Certification',
+            ],
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
+    if (targetSlug !== institution.slug) {
+      onNavigate?.(
+        isRegistrarPortal ? `/${targetSlug}/admin` : `/${targetSlug}/login`
+      );
+    }
+    return targetSlug;
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (!institutionInput.trim() || resolvedSlug.length < 2) {
+      setError('Enter your institution or school name.');
+      return;
+    }
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError('Enter a valid personal or institutional email address.');
@@ -100,6 +204,7 @@ export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScree
 
     setSubmitting(true);
     try {
+      const targetSlug = await ensureInstitutionLinked();
       if (mode === 'signin') {
         await signIn(email, password, portal);
       } else if (isRegistrarPortal) {
@@ -112,7 +217,7 @@ export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScree
           yearLevel,
           email,
           password,
-          institutionId: institution.slug,
+          institutionId: targetSlug,
         });
       }
     } catch (err) {
@@ -231,6 +336,46 @@ export function AuthScreen({ portal, standalone = false, onNavigate }: AuthScree
             </div>
 
             <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
+              {/* Linked Institution Text Input */}
+              <div className="p-3 rounded-sm bg-[#FAF9F7] border border-[#E2E0DA] space-y-1.5">
+                <label
+                  htmlFor="auth-institution"
+                  className="text-xs font-medium text-[#1C2024] flex items-center gap-1.5"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+                  <span>Institution / School name</span>
+                </label>
+                <datalist id="auth-institution-suggestions">
+                  {institutionsList.map((inst) => (
+                    <option key={inst.slug} value={inst.name} />
+                  ))}
+                </datalist>
+                <input
+                  id="auth-institution"
+                  type="text"
+                  list="auth-institution-suggestions"
+                  required
+                  maxLength={120}
+                  value={institutionInput}
+                  onChange={(e) => setInstitutionInput(e.target.value)}
+                  onBlur={() => {
+                    if (matchedInstitution && matchedInstitution.slug !== institution.slug) {
+                      onNavigate?.(
+                        isRegistrarPortal
+                          ? `/${matchedInstitution.slug}/admin`
+                          : `/${matchedInstitution.slug}/login`
+                      );
+                    }
+                  }}
+                  placeholder="Type your university or college name"
+                  className="w-full px-2.5 py-1.5 text-sm bg-white border border-[#C9C6BE] rounded-sm focus:outline-none focus:border-[#1E3A5F] focus:ring-1 focus:ring-[#1E3A5F]"
+                />
+                <p className="text-[11px] text-[#555E68]">
+                  Links student &amp; registrar accounts under{' '}
+                  <span className="font-mono text-[#1C2024]">/{resolvedSlug}</span>.
+                </p>
+              </div>
+
               {error && (
                 <div
                   role="alert"

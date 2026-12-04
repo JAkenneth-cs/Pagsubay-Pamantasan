@@ -4,9 +4,11 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileText,
   MessageSquare,
   PackageCheck,
+  Paperclip,
   Search,
   ShieldAlert,
 } from 'lucide-react';
@@ -31,10 +33,12 @@ import {
 } from '../lib/constants';
 import { sendStatusEmailNotification } from '../lib/backendClient';
 import type {
+  DeliveryMethod,
   DocumentRequest,
   DocumentType,
   FraudAssessment,
   RequestStatus,
+  SupportingDocument,
 } from '../types';
 
 interface RegistrarRequestsViewProps {
@@ -136,6 +140,30 @@ export function RegistrarRequestsView({
               delayed: Boolean(data.delayed),
               queue: data.queue ? String(data.queue) : undefined,
               notes: data.notes ? String(data.notes) : '',
+              contactNumber: data.contactNumber ? String(data.contactNumber) : undefined,
+              neededByDate:
+                data.neededByDate instanceof Timestamp ? data.neededByDate.toDate() : null,
+              deliveryMethod:
+                data.deliveryMethod === 'representative'
+                  ? ('representative' as DeliveryMethod)
+                  : data.deliveryMethod === 'pickup'
+                    ? ('pickup' as DeliveryMethod)
+                    : undefined,
+              representativeName: data.representativeName
+                ? String(data.representativeName)
+                : undefined,
+              representativeIdNumber: data.representativeIdNumber
+                ? String(data.representativeIdNumber)
+                : undefined,
+              supportingDocuments: Array.isArray(data.supportingDocuments)
+                ? (data.supportingDocuments
+                    .filter((item) => item && typeof item.url === 'string')
+                    .map((item) => ({
+                      fileName: String(item.fileName ?? 'Attachment'),
+                      url: String(item.url),
+                      uploadedAt: String(item.uploadedAt ?? ''),
+                    })) as SupportingDocument[])
+                : [],
               createdAt:
                 data.createdAt instanceof Timestamp ? data.createdAt.toDate() : null,
               updatedAt:
@@ -570,6 +598,11 @@ export function RegistrarRequestsView({
                         <div className="font-mono text-xs text-[#555E68] mt-0.5">
                           {req.studentIdNumber}
                         </div>
+                        {req.contactNumber && (
+                          <div className="font-mono text-[11px] text-[#6B7280] mt-0.5">
+                            {req.contactNumber}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 align-top max-w-xs">
@@ -586,6 +619,36 @@ export function RegistrarRequestsView({
                         <div className="text-xs text-[#555E68] mt-0.5 line-clamp-2">
                           {req.purpose}
                         </div>
+                        {req.neededByDate && (
+                          <div className="text-[11px] font-mono text-[#555E68] mt-1">
+                            Needed by: {formatTimestamp(req.neededByDate).split(',')[0]}
+                          </div>
+                        )}
+                        {req.deliveryMethod === 'representative' && (
+                          <div className="text-[11px] text-[#1E3A5F] mt-1">
+                            Rep: {req.representativeName}
+                            {req.representativeIdNumber
+                              ? ` (${req.representativeIdNumber})`
+                              : ''}
+                          </div>
+                        )}
+                        {req.supportingDocuments && req.supportingDocuments.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {req.supportingDocuments.map((file, idx) => (
+                              <a
+                                key={`${req.id}-doc-${idx}`}
+                                href={file.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-[#EEF3F8] hover:bg-[#DCE7F2] text-[#1E3A5F] text-[11px] font-medium max-w-[180px]"
+                              >
+                                <Paperclip className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{file.fileName}</span>
+                                <ExternalLink className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         {req.queue && (
                           <div className="text-[11px] text-[#6B7280] mt-1">
                             Queue: {req.queue}
@@ -734,6 +797,43 @@ export function RegistrarRequestsView({
                   </div>
 
                   <p className="text-xs text-[#555E68]">{req.purpose}</p>
+
+                  {(req.contactNumber ||
+                    req.deliveryMethod === 'representative' ||
+                    (req.supportingDocuments && req.supportingDocuments.length > 0)) && (
+                    <div className="space-y-1.5 text-xs">
+                      {req.contactNumber && (
+                        <div className="font-mono text-[11px] text-[#555E68]">
+                          Contact: {req.contactNumber}
+                        </div>
+                      )}
+                      {req.deliveryMethod === 'representative' && (
+                        <div className="text-[11px] text-[#1E3A5F]">
+                          Authorized rep: {req.representativeName}
+                          {req.representativeIdNumber
+                            ? ` (${req.representativeIdNumber})`
+                            : ''}
+                        </div>
+                      )}
+                      {req.supportingDocuments && req.supportingDocuments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {req.supportingDocuments.map((file, idx) => (
+                            <a
+                              key={`${req.id}-m-doc-${idx}`}
+                              href={file.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-[#EEF3F8] text-[#1E3A5F] text-[11px] font-medium"
+                            >
+                              <Paperclip className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate max-w-[160px]">{file.fileName}</span>
+                              <ExternalLink className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {showFraudFlag && (
                     <div className="p-2.5 rounded-sm bg-white/85 border border-[#C97A2B]/35 text-xs text-[#7C4712] space-y-1.5">

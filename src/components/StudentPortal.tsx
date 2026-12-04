@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Building2,
   ChevronLeft,
   ChevronRight,
   FilePlus2,
@@ -41,6 +42,7 @@ import { PendingVerificationBanner } from './PendingVerificationBanner';
 import { RegistrarFaqWidget } from './RegistrarFaqWidget';
 import { StatusStepper } from './StatusStepper';
 import { StudentLackingDocsView } from './StudentLackingDocsView';
+import { useInstitution } from '../context/InstitutionContext';
 
 interface StudentPortalProps {
   profile: StudentProfile;
@@ -94,6 +96,7 @@ export function StudentPortal({
   profile,
   onSignOut,
 }: StudentPortalProps) {
+  const { institution } = useInstitution();
   const isFullyVerified = profile.verified;
   const [requests, setRequests] = useState<DocumentRequest[]>([]);
   const [lackingDocs, setLackingDocs] = useState<LackingDocument[]>([]);
@@ -463,6 +466,20 @@ export function StudentPortal({
             </div>
 
             <dl className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+              <div className="sm:col-span-2 pb-3 border-b border-[#E8E6E0]">
+                <dt className="text-xs text-[#555E68] flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#1E3A5F]" aria-hidden="true" />
+                  Linked Institution
+                </dt>
+                <dd className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-[#1C2024]">
+                    {institution.name}
+                  </span>
+                  <span className="font-mono text-xs px-2 py-0.5 rounded-sm bg-[#EEF3F8] text-[#1E3A5F]">
+                    {profile.institutionId || institution.slug}
+                  </span>
+                </dd>
+              </div>
               <div>
                 <dt className="text-xs text-[#555E68]">Student ID number</dt>
                 <dd className="mt-1 font-mono font-medium text-[#1C2024]">

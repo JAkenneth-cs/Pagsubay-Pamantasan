@@ -25,10 +25,12 @@ const REGISTRAR_SITE_URL = 'https://pagsubay-pamantasan-registrar.web.app';
 function RegistrarApp({
   userEmail,
   institutionId,
+  onNavigate,
   onSignOut,
 }: {
   userEmail: string;
   institutionId: string;
+  onNavigate: (path: string) => void;
   onSignOut: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<RegistrarTab>('requests');
@@ -70,7 +72,11 @@ function RegistrarApp({
         <RegistrarAnalyticsView institutionId={institutionId} />
       )}
       {activeTab === 'account' && (
-        <RegistrarAccountView userEmail={userEmail} onSignOut={onSignOut} />
+        <RegistrarAccountView
+          userEmail={userEmail}
+          onNavigate={onNavigate}
+          onSignOut={onSignOut}
+        />
       )}
     </RegistrarLayout>
   );
@@ -227,6 +233,7 @@ function AuthenticatedShell({
       <RegistrarApp
         userEmail={user.email ?? ''}
         institutionId={institution.slug}
+        onNavigate={navigate}
         onSignOut={signOut}
       />
     );
