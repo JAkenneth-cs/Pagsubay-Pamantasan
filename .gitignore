@@ -1,0 +1,11 @@
+node_modules
+**/node_modules
+dist
+dist-student
+dist-registrar
+functions/lib
+.env
+.env.local
+.firebase
+*.log
+*.tsbuildinfo

@@ -1,0 +1,30 @@
+{
+  "name": "doctrack",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:student": "vite --mode student --port 5173",
+    "dev:registrar": "vite --mode registrar --port 5174",
+    "build": "tsc -b && vite build --mode student && vite build --mode registrar",
+    "build:student": "tsc -b && vite build --mode student",
+    "build:registrar": "tsc -b && vite build --mode registrar",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "firebase": "^11.6.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.2"
+  }
+}

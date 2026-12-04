@@ -1,0 +1,521 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — DocTrack (University Registrar Document Tracker)
+// ===============================================================
+//
+// Collection: institutions
+// Document ID: {institutionId} (must equal slug)
+// Fields:
+//   - name: string (required, 1..120 chars)
+//   - slug: string (required, 2..60 chars, lowercase alphanumeric + hyphens, immutable)
+//   - emailDomain: string (required, 3..120 chars, valid domain format)
+//   - logoUrl: string (optional, http(s) URL, <= 2000 chars)
+//   - primaryColor: string (required, 4..20 chars)
+//   - documentTypes: list of strings (required, 1..30 items)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: students
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - name: string (required, 1..120 chars) - student full name
+//   - studentId: string (required, 1..50 chars, immutable once verified) - university student ID
+//   - course: string (required, 1..120 chars) - degree program / course
+//   - yearLevel: string (required, 1..40 chars) - year level (e.g., "3rd Year")
+//   - email: string (required, valid email address, <= 254 chars, immutable for students)
+//   - verified: bool (required, must be false on create, only registrar admin may update)
+//   - createdAt: timestamp (required, immutable)
+//   - institutionId: string (optional, <= 60 chars, immutable once verified)
+//
+// Collection: roster
+// Document ID: {studentId}
+// Fields:
+//   - name: string (required, 1..120 chars) - official student name
+//   - course: string (required, 1..120 chars) - official course
+//   - yearLevel: string (optional, <= 40 chars) - official year level
+//   - institutionId: string (optional, <= 60 chars)
+//
+// Collection: requests
+// Document ID: {requestId}
+// Fields:
+//   - studentUid: string (required, 1..128 chars, must match auth.uid on create, immutable)
+//   - studentName: string (required, 1..120 chars, immutable)
+//   - studentIdNumber: string (required, 1..50 chars, immutable)
+//   - studentEmail: string (optional, <= 254 chars, immutable)
+//   - institutionId: string (optional, <= 60 chars, immutable)
+//   - documentType: string (required, 1..120 chars — preset e.g. 'TOR' | 'COR' | 'Diploma' | 'Certification' or custom document name, immutable)
+//   - purpose: string (required, 1..500 chars, immutable)
+//   - copies: int (required, 1..20, immutable)
+//   - contactNumber: string (optional, <= 40 chars, immutable)
+//   - neededByDate: timestamp (optional, immutable)
+//   - deliveryMethod: string (optional, enum: 'pickup' | 'representative', immutable)
+//   - representativeName: string (optional, <= 120 chars, immutable)
+//   - representativeIdNumber: string (optional, <= 60 chars, immutable)
+//   - supportingDocuments: list (optional, max 5 items, immutable)
+//   - status: string (required, enum: 'Pending' | 'Processing' | 'Ready for Pickup' | 'Released')
+//   - delayed: bool (required, must be false on create)
+//   - queue: string (optional, <= 50 chars) - assigned queue/window
+//   - notes: string (optional, <= 1000 chars) - registrar notes
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Subcollection: requests/{requestId}/statusHistory
+// Document ID: {entryId}
+// Fields:
+//   - status: string (required, enum: 'Pending' | 'Processing' | 'Ready for Pickup' | 'Released')
+//   - timestamp: timestamp (required)
+//   - updatedBy: string (required, 1..120 chars)
+//   - note: string (optional, <= 1000 chars)
+//
+// Collection: fraudAssessments
+// Document ID: {requestId}
+// Access: Registrar admin only (written by backend Admin SDK, read/dismissed by registrar admins)
+//
+// Collection: lackingDocuments
+// Document ID: {docId}
+// Fields:
+//   - studentUid: string (required, 1..128 chars, immutable)
+//   - studentName: string (required, 1..120 chars)
+//   - studentIdNumber: string (required, 1..50 chars)
+//   - documentName: string (required, 1..120 chars)
+//   - reason: string (required, 1..500 chars)
+//   - status: string (required, enum: 'Missing' | 'Submitted' | 'Cleared')
+//   - flaggedBy: string (required, 1..120 chars, immutable)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//   - submittedFileName: string (optional, <= 200 chars)
+//   - submittedFileUrl: string (optional, http(s) URL, <= 2000 chars)
+//   - studentNote: string (optional, <= 500 chars)
+//   - institutionId: string (optional, <= 60 chars, immutable)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Validate email address format (personal or institutional)
+    function isValidInstitutionalEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.lower().matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+    }
+
+    // Check if the authenticated user has a valid email address
+    function isInstitutionalUser() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        isValidInstitutionalEmail(request.auth.token.email);
+    }
+
+    // Check if user owns the resource (by document UID) and has an institutional email
+    function isOwner(userId) {
+      return isInstitutionalUser() && request.auth.uid == userId;
+    }
+
+    // Check if user is a registrar admin via custom claim OR hackathon demo registrar email
+    // Note: For production deployment, rely exclusively on custom claims and/or require email_verified == true.
+    function isRegistrarAdmin() {
+      return isInstitutionalUser() && (
+        ('role' in request.auth.token && request.auth.token.role == 'registrar') ||
+        request.auth.token.email.lower() in [
+          'registrar@university.edu.ph',
+          'admin@university.edu.ph'
+        ]
+      );
+    }
+
+    // Check if the authenticated user has a registrar-verified student profile
+    function isVerifiedStudent() {
+      return isInstitutionalUser() &&
+        exists(/databases/$(database)/documents/students/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/students/$(request.auth.uid)).data.verified == true;
+    }
+
+    // Check if a parent request document exists
+    function requestExists(requestId) {
+      return exists(/databases/$(database)/documents/requests/$(requestId));
+    }
+
+    // Check if the authenticated institutional user owns the parent request
+    function isParentRequestOwner(requestId) {
+      return isInstitutionalUser() &&
+        requestExists(requestId) &&
+        get(/databases/$(database)/documents/requests/$(requestId)).data.studentUid == request.auth.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that specified immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a required string field length
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional string field (omitted, null, or bounded string)
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate an optional HTTP(S) URL string field (omitted, null, empty, or bounded http(s) URL)
+    function isValidOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (data[field] is string &&
+          data[field].size() <= maxLen &&
+          (data[field].matches('^https://.*') || data[field].matches('^http://.*')));
+    }
+
+    // Validate an optional timestamp field (omitted, null, or timestamp)
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is timestamp;
+    }
+
+    // Validate an optional list field (omitted, null, or bounded list)
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    // Validate an optional delivery method enum
+    function isValidOptionalDeliveryMethod(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] in ['pickup', 'representative'];
+    }
+
+    // Validate lacking document status enum
+    function isValidLackingStatus(status) {
+      return status in ['Missing', 'Submitted', 'Cleared'];
+    }
+
+    // Validate document type (preset or custom document name, bounded string)
+    function isValidDocumentType(docType) {
+      return isValidString(docType, 1, 120);
+    }
+
+    // Validate request status enum
+    function isValidStatus(status) {
+      return status in ['Pending', 'Processing', 'Ready for Pickup', 'Released'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidInstitution(data) {
+      let requiredFields = ['name', 'slug', 'emailDomain', 'primaryColor', 'documentTypes', 'createdAt'];
+      let allowedFields = ['name', 'slug', 'emailDomain', 'logoUrl', 'primaryColor', 'documentTypes', 'createdAt'];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.slug, 2, 60) &&
+        data.slug.matches('^[a-z0-9-]+$') &&
+        isValidString(data.emailDomain, 3, 120) &&
+        data.emailDomain.lower().matches('^[a-z0-9.-]+\\.[a-z]{2,}$') &&
+        isValidOptionalUrl(data, 'logoUrl', 2000) &&
+        isValidString(data.primaryColor, 4, 20) &&
+        data.documentTypes is list &&
+        data.documentTypes.size() >= 1 &&
+        data.documentTypes.size() <= 30 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      let requiredFields = ['name', 'studentId', 'course', 'yearLevel', 'email', 'verified', 'createdAt'];
+      let allowedFields = ['name', 'studentId', 'course', 'yearLevel', 'email', 'verified', 'createdAt', 'institutionId'];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.studentId, 1, 50) &&
+        isValidString(data.course, 1, 120) &&
+        isValidString(data.yearLevel, 1, 40) &&
+        isValidInstitutionalEmail(data.email) &&
+        data.verified is bool &&
+        data.createdAt is timestamp &&
+        isValidOptionalString(data, 'institutionId', 60);
+    }
+
+    function isValidRosterEntry(data) {
+      return hasRequiredFields(['name', 'course']) &&
+        hasOnlyAllowedFields(['name', 'course', 'yearLevel', 'institutionId']) &&
+        isValidString(data.name, 1, 120) &&
+        isValidString(data.course, 1, 120) &&
+        isValidOptionalString(data, 'yearLevel', 40) &&
+        isValidOptionalString(data, 'institutionId', 60);
+    }
+
+    function isValidRequest(data) {
+      let requiredFields = [
+        'studentUid',
+        'studentName',
+        'studentIdNumber',
+        'documentType',
+        'purpose',
+        'copies',
+        'status',
+        'delayed',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'studentUid',
+        'studentName',
+        'studentIdNumber',
+        'studentEmail',
+        'institutionId',
+        'documentType',
+        'purpose',
+        'copies',
+        'contactNumber',
+        'neededByDate',
+        'deliveryMethod',
+        'representativeName',
+        'representativeIdNumber',
+        'supportingDocuments',
+        'status',
+        'delayed',
+        'queue',
+        'notes',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.studentUid, 1, 128) &&
+        isValidString(data.studentName, 1, 120) &&
+        isValidString(data.studentIdNumber, 1, 50) &&
+        isValidOptionalString(data, 'studentEmail', 254) &&
+        isValidOptionalString(data, 'institutionId', 60) &&
+        isValidDocumentType(data.documentType) &&
+        isValidString(data.purpose, 1, 500) &&
+        data.copies is int && data.copies >= 1 && data.copies <= 20 &&
+        isValidOptionalString(data, 'contactNumber', 40) &&
+        isValidOptionalTimestamp(data, 'neededByDate') &&
+        isValidOptionalDeliveryMethod(data, 'deliveryMethod') &&
+        isValidOptionalString(data, 'representativeName', 120) &&
+        isValidOptionalString(data, 'representativeIdNumber', 60) &&
+        isValidOptionalList(data, 'supportingDocuments', 5) &&
+        isValidStatus(data.status) &&
+        data.delayed is bool &&
+        isValidOptionalString(data, 'queue', 50) &&
+        isValidOptionalString(data, 'notes', 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStatusHistoryEntry(data) {
+      return hasRequiredFields(['status', 'timestamp', 'updatedBy']) &&
+        hasOnlyAllowedFields(['status', 'timestamp', 'updatedBy', 'note']) &&
+        isValidStatus(data.status) &&
+        data.timestamp is timestamp &&
+        isValidString(data.updatedBy, 1, 120) &&
+        isValidOptionalString(data, 'note', 1000);
+    }
+
+    function isValidLackingDocument(data) {
+      let requiredFields = [
+        'studentUid',
+        'studentName',
+        'studentIdNumber',
+        'documentName',
+        'reason',
+        'status',
+        'flaggedBy',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'studentUid',
+        'studentName',
+        'studentIdNumber',
+        'documentName',
+        'reason',
+        'status',
+        'flaggedBy',
+        'createdAt',
+        'updatedAt',
+        'submittedFileName',
+        'submittedFileUrl',
+        'studentNote',
+        'institutionId'
+      ];
+      return hasRequiredFields(requiredFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidString(data.studentUid, 1, 128) &&
+        isValidString(data.studentName, 1, 120) &&
+        isValidString(data.studentIdNumber, 1, 50) &&
+        isValidString(data.documentName, 1, 120) &&
+        isValidString(data.reason, 1, 500) &&
+        isValidLackingStatus(data.status) &&
+        isValidString(data.flaggedBy, 1, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidOptionalString(data, 'submittedFileName', 200) &&
+        isValidOptionalUrl(data, 'submittedFileUrl', 2000) &&
+        isValidOptionalString(data, 'studentNote', 500) &&
+        isValidOptionalString(data, 'institutionId', 60);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Multi-tenant institutions (public read for pre-login branding, public onboard create with strict validation)
+    match /institutions/{institutionId} {
+      allow read: if true;
+
+      allow create: if isValidInstitution(request.resource.data) &&
+        institutionId == request.resource.data.slug;
+
+      allow update: if isRegistrarAdmin() &&
+        isValidInstitution(request.resource.data) &&
+        areImmutableFieldsUnchanged(['slug', 'createdAt']);
+
+      allow delete: if false;
+    }
+
+    // Student profiles (contains PII: strictly owner or registrar admin)
+    match /students/{uid} {
+      allow read: if isOwner(uid) || isRegistrarAdmin();
+
+      allow create: if isValidStudent(request.resource.data) && (
+        (
+          isOwner(uid) &&
+          request.resource.data.verified == false &&
+          request.resource.data.email.lower() == request.auth.token.email.lower()
+        ) ||
+        isRegistrarAdmin()
+      );
+
+      allow update: if isValidStudent(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']) && (
+          isRegistrarAdmin() ||
+          (
+            isOwner(uid) &&
+            areImmutableFieldsUnchanged(['verified', 'email']) &&
+            (resource.data.verified == false || areImmutableFieldsUnchanged(['studentId', 'institutionId']))
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Official university student roster (registrar admin only)
+    match /roster/{studentId} {
+      allow read: if isRegistrarAdmin();
+      allow create: if isRegistrarAdmin() && isValidRosterEntry(request.resource.data);
+      allow update: if isRegistrarAdmin() && isValidRosterEntry(request.resource.data);
+      allow delete: if isRegistrarAdmin();
+    }
+
+    // Document requests
+    match /requests/{requestId} {
+      allow read: if isRegistrarAdmin() ||
+        (isInstitutionalUser() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isVerifiedStudent() &&
+        isValidRequest(request.resource.data) &&
+        request.resource.data.studentUid == request.auth.uid &&
+        (!('studentEmail' in request.resource.data) ||
+          request.resource.data.studentEmail == null ||
+          request.resource.data.studentEmail.lower() == request.auth.token.email.lower()) &&
+        request.resource.data.status == 'Pending' &&
+        request.resource.data.delayed == false;
+
+      allow update: if isRegistrarAdmin() &&
+        isValidRequest(request.resource.data) &&
+        isValidStatus(request.resource.data.status) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'notes',
+          'delayed',
+          'updatedAt',
+          'queue'
+        ]);
+
+      allow delete: if false;
+
+      // Immutable status audit log subcollection
+      match /statusHistory/{entryId} {
+        allow read: if requestExists(requestId) &&
+          (isRegistrarAdmin() || isParentRequestOwner(requestId));
+
+        allow create: if requestExists(requestId) &&
+          isRegistrarAdmin() &&
+          isValidStatusHistoryEntry(request.resource.data);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // AI / automated fraud assessments (registrar admin only; students never have access)
+    match /fraudAssessments/{requestId} {
+      allow read, write: if isRegistrarAdmin();
+    }
+
+    // Lacking / missing enrollment documents flagged by registrar
+    match /lackingDocuments/{docId} {
+      allow read: if isRegistrarAdmin() ||
+        (isInstitutionalUser() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isRegistrarAdmin() &&
+        isValidLackingDocument(request.resource.data) &&
+        request.resource.data.status == 'Missing';
+
+      allow update: if isValidLackingDocument(request.resource.data) && (
+        (
+          isRegistrarAdmin() &&
+          areImmutableFieldsUnchanged(['studentUid', 'createdAt', 'flaggedBy', 'institutionId'])
+        ) ||
+        (
+          isInstitutionalUser() &&
+          resource.data.studentUid == request.auth.uid &&
+          resource.data.status != 'Cleared' &&
+          request.resource.data.status == 'Submitted' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+            'submittedFileName',
+            'submittedFileUrl',
+            'studentNote',
+            'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if isRegistrarAdmin();
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
